@@ -208,3 +208,49 @@ Conforme pedido na apresentação oficial do desafio, o painel do CMA junta trê
 4. Fila priorizada de decisão: lista os ativos ordenados por `SP` com a recomendação de ação para orientar a abertura de OS no SAP PM.
 
 ![Proposta visual do painel operacional do CMA](docs/images/mockup_painel_cma.png)
+
+## 5. Papel da análise computacional e da inteligência artificial
+
+Em infraestrutura rodoviária crítica, os engenheiros precisam auditar o motivo de cada recomendação (cláusula 7.7 da ISO 55001:2024). Por isso, a inteligência do CMA foi planejada em três etapas:
+
+Na primeira etapa (Sprints 01 e 02), o sistema usa regras determinísticas explicáveis para calcular o `IS` e **regressão linear simples** sobre a janela de 15 dias para estimar a taxa de degradação ($\beta_1$) e quantos dias faltam para cruzar o limiar crítico. Como a regressão linear assume queda constante e não prevê falhas súbitas (como raios ou colisões), ela trabalha sempre junto das regras de override e só exibe projeções quando o ajuste é consistente ($R^2 \ge 0{,}70$).
+
+Na segunda etapa (evolução pós-MVP), com histórico consolidado de Zabbix e SAP, podem entrar modelos não supervisionados (como Isolation Forest) para detectar anomalias combinadas em várias variáveis ao mesmo tempo e modelos supervisionados para estimar vida útil remanescente (RUL) considerando clima e volume de tráfego.
+
+Na terceira etapa, conectada ao tema de inovação apresentado pela Motiva no kickoff, a base estruturada do CMA (cadastro digital, telemetria contínua e histórico de degradação) serve de fundação para **gêmeos digitais simplificados** de sistemas críticos, como praças de pedágio. Com essa réplica comportamental, a engenharia consegue simular cenários de estresse (por exemplo, aumento de fluxo para 10 mil veículos por dia sob chuva) sem interferir na operação real.
+
+## 6. Plano de desenvolvimento para a Sprint 02
+
+Na Sprint 02, vamos implementar o protótipo funcional do CMA com foco em clareza, testes automatizados e facilidade de demonstração.
+
+### Tecnologias escolhidas
+
+| Camada | Tecnologia | Motivo da escolha |
+| :--- | :--- | :--- |
+| Linguagem e motor analítico | Python 3.12+ | Linguagem trabalhada no curso e adequada para modularizar a lógica de diagnóstico |
+| Dados e cálculos | Pandas e NumPy | Agilizam limpeza de séries temporais e mantêm transparentes os cálculos de `IS`, regressão e `SP` |
+| Persistência | SQLite | Relacional, leve e sem configuração externa; armazena cadastro, telemetria, OS e log de auditoria |
+| Painel interativo | Streamlit, Plotly e Folium | Permitem entregar em Python as três visões do painel (tendência, barras comparativas e mapa real) |
+| Testes | Pytest | Garante testes automáticos para o `IS`, regras de override, ordenação da fila e regressão linear |
+
+### Sequência de implementação
+
+1. Base de dados e simulador: criar o banco SQLite (`ativos`, `telemetria`, `ordens_sap`, `auditoria`) e um script que gera cenários coerentes para ativos ITS e pedágio na SP-348 (normal, degradação gradual, ruído de alarmes e falha iminente).
+2. Tratamento e classificação: codificar em Python a higienização, os cinco subíndices, o cálculo do `IS` e o fluxograma da Frente 2 (Opção B), cobertos por testes em `pytest`.
+3. Tendência e priorização: implementar a regressão linear simples (15 dias), o cálculo de `Rf` e `SP`, a ordenação da fila de atendimento e o registro auditável no banco.
+4. Painel operacional: montar a interface em Streamlit com filtros, KPIs, gráfico de tendência com alertas (Plotly), saúde comparativa (Plotly), mapa georreferenciado (Folium) e exportação de sugestão de OS.
+5. Revisão e documentação final: atualizar o `README.md` com instruções de execução local, capturas reais do protótipo e roteiro de apresentação do Grupo 17.
+
+## 7. Referências
+
+1. MOTIVA; FIAP. *Inovação Aberta FIAP, Challenge 2026.2 Ciência da Computação: Engenharia de Manutenção (Equipamentos e Sistemas), Apresentação Oficial de Kickoff*. São Paulo: Motiva Rodovias e FIAP, 2026.
+2. ISO (International Organization for Standardization). *ISO 55001:2024: Asset management, Asset management system, Requirements*. Genebra: ISO/TC 251, 2024. Disponível em: https://www.iso.org/standard/83054.html.
+3. U.S. DEPARTMENT OF ENERGY (US DOE). *Operations & Maintenance Best Practices: A Guide to Achieving Operational Efficiency (Release 3.0)*. Pacific Northwest National Laboratory, 2010. Disponível em: https://www.energy.gov/femp/operations-and-maintenance-best-practices-guide.
+4. DELOITTE. *Predictive Maintenance and the Smart Factory*. Deloitte Insights, 2017. Disponível em: https://www2.deloitte.com/us/en/insights/focus/industry-4-0/using-predictive-technologies-for-asset-maintenance.html.
+5. MCKINSEY & COMPANY. *Establishing the right analytics-based maintenance strategy*. McKinsey Insights. Disponível em: https://www.mckinsey.com/capabilities/operations/our-insights.
+6. ZABBIX LLC. *Zabbix Documentation: Monitoring, Triggers and API*. Disponível em: https://www.zabbix.com/documentation/.
+7. SAP SE. *SAP S/4HANA Enterprise Asset Management (Plant Maintenance, PM)*. Disponível em: https://help.sap.com/.
+8. CORMEN, Thomas H. et al. *Algoritmos: Teoria e Prática*. 3. ed. Rio de Janeiro: Elsevier, 2012.
+9. MONTGOMERY, Douglas C.; RUNGER, George C. *Estatística Aplicada e Probabilidade para Engenheiros*. 6. ed. Rio de Janeiro: LTC, 2016.
+10. PYTHON SOFTWARE FOUNDATION. *Python 3 Documentation: Data Structures and Standard Library*. Disponível em: https://docs.python.org/3/.
+11. STREAMLIT INC.; PLOTLY TECHNOLOGIES. *Streamlit & Plotly Python Documentation*. Disponível em: https://docs.streamlit.io/ e https://plotly.com/python/.
