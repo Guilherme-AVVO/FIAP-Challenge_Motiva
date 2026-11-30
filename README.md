@@ -83,3 +83,72 @@ Para aprofundar o entendimento operacional, analisamos cinco equipamentos da mal
 | SAT (Analisador de Tráfego) | Coletar volume, velocidade média e classificação dos veículos que passam pelo trecho | Rompimento de laço indutivo no asfalto, descalibração de radar, travamento da unidade de coleta e queda de transmissão | Uptime (%), coerência da contagem horária (leitura zerada ou congelada), taxa de erro de classificação e integridade elétrica do laço | Perda de dados sobre formação de filas e lacunas em relatórios estatísticos exigidos pelas agências reguladoras |
 | Callbox (Totem de Emergência) | Oferecer comunicação de voz direta e geolocalizada com o CCO sem depender de sinal celular | Desgaste da bateria ou do painel solar, oxidação de microfone/alto-falante, falha de enlace rádio/fibra e vandalismo | Tensão da bateria (V), corrente de carga solar, testes automáticos de linha (heartbeat e áudio) e sensor de abertura de gabinete | Motorista em pane ou acidente em trecho sem cobertura celular fica sem canal de socorro imediato |
 | Sensor de Classificação de Pedágio (PLC) | Contar eixos e classificar veículos (passeio ou comercial) enviando pulsos ao PLC da pista | Fadiga das lâminas metálicas por impacto e frenagem, infiltração de água na borracha, falha intermitente de pulso e dano por pavimento ruim | Contagem acumulada de toques, divergência entre sensor principal e redundante, taxa de pulsos perdidos no PLC e histórico de trocas no SAP | Erro de tarifação (evasão ou cobrança indevida), interdição de pista em horário de pico e formação de filas na praça |
+
+## 3. Frente 2: base técnica e organização dos dados
+
+### 3.1 Cadastro, histórico e indicadores de condição
+
+Para reunir informações técnicas e histórico em um único lugar, cada equipamento monitorado pelo CMA precisa de um cadastro padronizado com quatro grupos de atributos:
+
+- Identificação e localização: `id_ativo` (chave única no CMA), `id_sap` (chave para cruzar com o ERP), `tipo`, `concessionaria`, `rodovia`, `km`, `sentido` e coordenadas (`lat`, `lon`).
+- Criticidade e ciclo de vida: `criticidade` operacional em escala de 1 a 5 (considerando segurança viária, arrecadação e redundância), vida útil nominal (`V_nom`) e uso acumulado (`V_uso`, em horas ou toques).
+- Condição operacional e ocorrências: disponibilidade nos últimos 30 dias (`U`, em %), alarmes dos últimos 7 dias separados por severidade (`n_leve`, `n_medio`, `n_grave`), desvio percentual de telemetria física em relação à faixa nominal (`D`, em %), quantidade de OS corretivas em 180 dias (`n_corr`) e indicador de preventiva atrasada (`I_atraso`, 0 ou 1).
+- Rastreabilidade: origem do dado (`source_id`), data e hora em UTC e indicador de qualidade da leitura.
+
+A partir desses registros, o CMA acompanha quatro indicadores derivados. Os pesos e limiares abaixo são premissas iniciais definidas pelo Grupo 17 para a Sprint 01 e poderão ser calibrados com dados reais da Motiva:
+
+1. Índice de Saúde (`IS`, de 0 a 100): combinação ponderada de cinco subíndices normalizados entre 0 e 100:
+
+$$IS = 0{,}30 \cdot S_{\text{disp}} + 0{,}25 \cdot S_{\text{alarm}} + 0{,}20 \cdot S_{\text{telem}} + 0{,}15 \cdot S_{\text{manut}} + 0{,}10 \cdot S_{\text{vida}}$$
+
+   - `S_disp = clip((U - 80) / 20 * 100, 0, 100)` tem peso 30% porque mede diretamente se o ativo entrega sua função na via; abaixo de 80% de uptime em rodovia, o subíndice zera.
+   - `S_alarm = max(0, 100 - 4 * (1*n_leve + 3*n_medio + 7*n_grave))` tem peso 25% e pondera severidade na proporção 1:3:7 para diferenciar ruído leve de falhas graves.
+   - `S_telem = max(0, 100 - D)` tem peso 20% para capturar degradação física (temperatura, perda de pacotes ou erro de pulso) antes da parada.
+   - `S_manut = max(0, 100 - 20*n_corr - 15*I_atraso)` tem peso 15% e traz para o cálculo a memória de corretivas reincidentes e atrasos preventivos do SAP.
+   - `S_vida = max(0, 100 * (1 - V_uso / V_nom))` tem peso 10%, o menor da fórmula, para que a idade nominal oriente o diagnóstico sem se sobrepor à condição medida em campo.
+
+2. Condição operacional: classificação em `Normal`, `Atenção` ou `Crítica`, definida pelo algoritmo da seção 3.4.
+3. Tendência de degradação ($\beta_1$): variação média diária do `IS` em pontos por dia nos últimos 15 dias, obtida por regressão linear simples.
+4. Score de Prioridade (`SP`, de 0 a 100): combina risco de falha e criticidade para ordenar a fila de manutenção (seção 4.3).
+
+### 3.2 Estruturas de dados, busca e ordenação
+
+Em uma malha com milhares de ativos espalhados por mais de 5 mil km de rodovias, cada consulta no CMA pede uma estrutura e um algoritmo adequados:
+
+| Operação no CMA | Estrutura de dados | Algoritmo | Complexidade | Motivo da escolha |
+| :--- | :--- | :--- | :---: | :--- |
+| Consultar um ativo pelo código (`id_ativo`) | Tabela hash / dicionário (`dict`) | Acesso direto por chave | $O(1)$ médio | Abre instantaneamente o estado de um equipamento ao clicar no mapa ou ao receber evento do Zabbix |
+| Cruzar telemetria (Zabbix) com histórico de OS (SAP) | Dicionário auxiliar indexado por `id_sap` | Hash join | $O(n + m)$ | Evita comparações aninhadas $O(n \cdot m)$ ao consolidar grandes lotes |
+| Buscar ativos por trecho (ex.: SP-348, km 60 ao km 80) | Lista ordenada por `km` (ou índice B-Tree) | Busca binária | $O(\log n + k)$ | Encontra o início do trecho em tempo logarítmico e percorre apenas os $k$ ativos daquela faixa |
+| Gerar a fila priorizada de atendimento | Lista de diagnósticos ou max-heap | Timsort / Merge Sort ou extração em heap | $O(n \log n)$ / $O(\log n)$ | Ordena do maior para o menor `SP`, usando criticidade e menor `IS` como desempate |
+| Guardar os últimos 15 dias do `IS` por ativo | Fila de tamanho fixo (`deque`) | Janela deslizante | $O(1)$ inserção / $O(W)$ cálculo | Mantém só a janela usada na regressão sem varrer todo o histórico anual |
+
+### 3.3 Algoritmos, condicionais, repetições e funções
+
+O processamento do CMA divide a lógica em funções pequenas e independentes (`validar_dados`, `calcular_subindices`, `calcular_is`, `classificar_condicao`, `calcular_prioridade`), o que facilita testes unitários na Sprint 02. Laços de repetição (`for`) percorrem o lote de ativos da janela atual e as séries de 15 dias para somar alarmes e ajustar a tendência. Estruturas condicionais (`if / elif / else`) verificam integridade dos campos, aplicam os limiares das faixas de saúde, disparam regras de guarda quando há falha severa e escolhem a ação de manutenção recomendada.
+
+### 3.4 Aprofundamento, Opção B: algoritmo e fluxograma de classificação
+
+O fluxograma abaixo mostra o fluxo de processamento de um equipamento, da leitura dos dados até a classificação final em Normal, Atenção ou Crítica. Seguindo o padrão visual da FIAP, as saídas `.v.` e `.f.` indicam verdadeiro e falso em cada decisão.
+
+![Fluxograma de classificação da condição operacional dos ativos](docs/images/fluxograma_classificacao.png)
+
+#### Variáveis e regras de decisão
+
+As entradas do algoritmo são `U`, `n_leve`, `n_medio`, `n_grave`, `D`, `n_corr`, `I_atraso` e `V_uso / V_nom`. Primeiro, o processo verifica se o registro está íntegro. Havendo nulos, duplicatas ou valores fisicamente impossíveis (outliers), o algoritmo aplica limpeza controlada e registra a qualidade degradada do dado. Em seguida calcula os cinco subíndices e o `IS` (0 a 100), avaliando três regras em ordem de severidade:
+
+1. Condição Crítica (com regra de guarda / override): se `IS < 50`, ou `U < 85%`, ou `n_grave >= 2`, o ativo recebe classificação **Crítica**. As duas últimas condições evitam que uma média ponderada esconda um problema severo em um equipamento novo com preventiva em dia.
+2. Condição Atenção: não sendo crítica, se `IS < 75` ou `n_grave == 1`, o ativo recebe classificação **Atenção**, indicando degradação em andamento.
+3. Condição Normal: nos demais casos (`IS >= 75` e `n_grave == 0`), o ativo permanece em **Normal**.
+
+Ao fim do fluxo, o diagnóstico é gravado no histórico de auditoria e segue para a etapa de priorização.
+
+#### Resultados esperados (exemplos simulados na SP-348)
+
+Os três cenários abaixo são dados fictícios criados para testar a coerência das regras em um trecho simulado da Rodovia dos Bandeirantes (SP-348, Motiva AutoBAn):
+
+| Ativo simulado | Entradas principais | IS calculado | Regra acionada | Classificação esperada |
+| :--- | :--- | :---: | :--- | :--- |
+| `CALL-BAN-066N` (Callbox km 66) | Uptime 99,0%, 5 alarmes leves (0 médios/graves), desvio 7%, 0 OS corretivas, 28% vida útil | 89,30 | `IS >= 75` e `n_grave == 0` | **Normal** (ruído de alarmes leves não dispara alerta) |
+| `CFTV-BAN-071N` (Câmera PTZ km 71) | Uptime 91,2%, 2 leves, 2 médios e 1 grave, desvio 40%, 2 OS corretivas, 66% vida útil | 51,20 | `50 <= IS < 75` e `n_grave == 1` | **Atenção** (degradação ativa encaminhada à priorização) |
+| `PED-BAN-077P04` (Sensor Pedágio Itupeva P04) | Uptime 88,0%, 2 leves, 3 médios e 2 graves, desvio 58%, 2 OS corretivas, preventiva atrasada | 30,35 | `IS < 50` e `n_grave >= 2` (override) | **Crítica** (alerta imediato ao CCO e PCM) |
