@@ -8,7 +8,7 @@ Este documento reúne a pesquisa, a definição de dados e indicadores, o algori
 
 | Integrante | RM | E-mail |
 | :--- | :--- | :--- |
-| Felipe de Barros Franco | `[PREENCHER RM]` | felipedebarrosfranco@gmail.com |
+| Felipe de Barros Franco | `RM575777` | felipedebarrosfranco@gmail.com |
 | Guilherme Santos | `RM575786` | guilhermesantos3828@gmail.com |
 
 Repositório GitHub: `https://github.com/Guilherme-AVVO/FIAP-Challenge_Motiva`
