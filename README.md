@@ -152,3 +152,59 @@ Os três cenários abaixo são dados fictícios criados para testar a coerência
 | `CALL-BAN-066N` (Callbox km 66) | Uptime 99,0%, 5 alarmes leves (0 médios/graves), desvio 7%, 0 OS corretivas, 28% vida útil | 89,30 | `IS >= 75` e `n_grave == 0` | **Normal** (ruído de alarmes leves não dispara alerta) |
 | `CFTV-BAN-071N` (Câmera PTZ km 71) | Uptime 91,2%, 2 leves, 2 médios e 1 grave, desvio 40%, 2 OS corretivas, 66% vida útil | 51,20 | `50 <= IS < 75` e `n_grave == 1` | **Atenção** (degradação ativa encaminhada à priorização) |
 | `PED-BAN-077P04` (Sensor Pedágio Itupeva P04) | Uptime 88,0%, 2 leves, 3 médios e 2 graves, desvio 58%, 2 OS corretivas, preventiva atrasada | 30,35 | `IS < 50` e `n_grave >= 2` (override) | **Crítica** (alerta imediato ao CCO e PCM) |
+
+## 4. Frente 3: arquitetura e inteligência de decisão
+
+### 4.1 Camadas do CMA e alinhamento à ISO 55001:2024
+
+A proposta do CMA segue as cinco camadas apresentadas no kickoff da Motiva e os requisitos da norma ISO 55001:2024 (Gestão de Ativos), cobrindo os 11 objetivos específicos do desafio:
+
+- Camada 01, Aquisição (ISO 7.6): recebe telemetria, alarmes e OS de sensores, sistemas supervisórios, ERP ou bases simuladas.
+- Camada 02, Tratamento (ISO 7.6): valida, limpa, remove duplicatas e outliers, normaliza escalas e consolida o histórico do ativo.
+- Camada 03, Modelagem (ISO 7.7): detecta anomalias, calcula subíndices e analisa a tendência de degradação ao longo do tempo.
+- Camada 04, Diagnóstico (ISO 6.1): gera o Índice de Saúde (0 a 100), estima o risco de falha e aponta a anomalia provável.
+- Camada 05, Decisão (ISO 4.5 e 10.3): combina risco e criticidade operacional, prioriza intervenções, recomenda a ação, atualiza o painel e grava histórico rastreável.
+
+### 4.2 Aprofundamento, Opção C: arquitetura da solução e fluxo de informações
+
+O diagrama abaixo detalha os componentes do CMA, como os silos atuais (Zabbix, SCADA/PLCs e SAP PM) entram em um funil único, o papel de cada camada e o retorno das ordens executadas em campo:
+
+![Arquitetura de referência do CMA em cinco camadas](docs/images/arquitetura_cma.png)
+
+O fluxo de dados percorre cinco etapas sequenciais:
+
+1. Ingestão e identificação (Camada 01): conectores separados coletam alarmes e métricas de rede do Zabbix, pulsos de pedágio/pesagem do SCADA/PLC e cadastro/OS do SAP PM. Na Sprint 02, um conector de arquivos simulados (JSON/CSV) usará o mesmo formato de entrada, permitindo trocar a fonte por APIs reais sem reescrever o restante do sistema. Cada evento recebe origem e data/hora em UTC.
+2. Padronização e conciliação (Camada 02): os lotes passam por checagem de campos obrigatórios, remoção de duplicatas, filtro de outliers e cruzamento entre `id_ativo` e `id_sap`, gerando um registro unificado com nota de qualidade do dado.
+3. Modelagem de degradação (Camada 03): sobre o registro limpo e a janela dos últimos 15 dias, o sistema calcula os cinco subíndices e ajusta uma regressão linear simples sobre o `IS`, obtendo a velocidade de queda diária ($\beta_1$) e o ajuste ($R^2$). Essa camada fica isolada para receber modelos de Machine Learning e gêmeos digitais simplificados em versões futuras.
+4. Diagnóstico (Camada 04): executa o algoritmo de classificação (seção 3.4), consolidando `IS`, condição operacional, risco de falha estimado ($R_f$) e causa provável da anomalia.
+5. Decisão, visualização e retroalimentação (Camada 05): calcula o Score de Prioridade (`SP`), ordena a fila de manutenção, define a ação recomendada e publica os dados no Painel Operacional e na tabela de auditoria. Quando o técnico encerra a OS no SAP após o atendimento em campo, o novo histórico volta pela Camada 01 e atualiza a saúde do ativo.
+
+### 4.3 Regras de diagnóstico, classificação e priorização de manutenção
+
+Para que equipamentos de baixa criticidade não tomem a frente de ativos críticos, a Camada 05 calcula o risco de falha estimado ($R_f$) e o Score de Prioridade ($SP$):
+
+$$R_f = \operatorname{clip}\!\left(\frac{100 - IS}{100} + \Delta_{\text{tend}},\; 0,\; 1\right), \quad \Delta_{\text{tend}} = \min\!\big(0{,}20,\; \max(0,\; -0{,}05 \cdot \beta_1)\big)$$
+
+$$SP = R_f \times \left(\frac{C}{5}\right) \times 100$$
+
+Quando a tendência de queda é negativa ($\beta_1 < 0$), o termo $\Delta_{\text{tend}}$ soma até 0,20 ao risco, antecipando a intervenção antes de o `IS` cair para o piso. O `SP` e a condição definem quatro ações operacionais:
+
+| Critério | Ação recomendada | Prazo alvo | Conduta do CCO e PCM |
+| :--- | :--- | :---: | :--- |
+| `SP < 25` (e não crítica) | Monitorar | Contínuo | Manter acompanhamento automático sem mobilizar equipe |
+| `25 <= SP < 50` | Inspecionar | Até 7 dias | Verificação remota ou checagem na próxima ronda do trecho |
+| `50 <= SP < 75` | Programar | Até 72 horas | Abrir OS preditiva planejada no SAP em horário de menor tráfego |
+| `SP >= 75` (ou Crítica com `C >= 4`) | Priorizar | Até 24 horas | Alerta imediato ao CCO/PCM e abertura de OS prioritária no SAP |
+
+Nos cenários simulados da SP-348, a câmera `CFTV-BAN-071N` (`IS = 51,20`, queda de `-1,49 pts/dia`, criticidade 5) atinge `SP = 56,25` e recebe **Programar (72h)** antes de cruzar o limiar crítico em menos de 2 dias. Já a estação meteorológica `SCA-BAN-083S` (`IS = 73,00`, queda de `-0,40 pts/dia`, criticidade 3) fica com `SP = 17,41` e segue em **Monitorar**, preservando a equipe de campo para o sensor de pedágio `PED-BAN-077P04` (`IS = 30,35`, `SP = 80,92`, **Priorizar**).
+
+### 4.4 Proposta do painel operacional e gerencial
+
+Conforme pedido na apresentação oficial do desafio, o painel do CMA junta três visões principais na mesma tela, apoiadas por indicadores-resumo no topo e pela tabela de fila priorizada na base:
+
+1. Gráfico de tendência com alertas: acompanha o histórico do `IS` por ativo, marca os dias com alarmes graves e traça a reta de projeção até o limiar crítico (`IS = 50`).
+2. Índice de Saúde comparativo: barras horizontais ordenadas do pior ao melhor `IS` (0 a 100), permitindo filtrar por concessionária, rodovia e tipo de equipamento.
+3. Mapa georreferenciado: posiciona cada ativo na rodovia por quilometragem e coordenadas, destacando pontos críticos para ajudar o PCM a agrupar atendimentos próximos em uma mesma rota.
+4. Fila priorizada de decisão: lista os ativos ordenados por `SP` com a recomendação de ação para orientar a abertura de OS no SAP PM.
+
+![Proposta visual do painel operacional do CMA](docs/images/mockup_painel_cma.png)
